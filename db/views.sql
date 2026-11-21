@@ -71,8 +71,9 @@ HAVING total_available_stock <= p.reorder_level;
 
 -- =====================================================
 -- 3. WASTE
--- Expired batches with remaining stock. Wasted quantity
--- excludes reserved units; cost is estimated at unit_cost.
+-- Expired batches with unreserved remaining stock (zero-waste
+-- rows excluded). Cost is estimated at unit_cost.
+-- v_impact reuses this view for its expired-stock figures.
 -- =====================================================
 
 CREATE OR REPLACE VIEW v_waste AS
@@ -96,7 +97,7 @@ JOIN product p
 JOIN category c
     ON c.category_id = p.category_id
 WHERE b.expiry_date < CURDATE()
-  AND b.qty_remaining > 0;
+  AND b.qty_remaining - b.qty_reserved > 0;
 
 
 -- =====================================================
@@ -119,16 +120,13 @@ SELECT
         WHERE d.status = 'PICKED_UP'
     ) AS completed_donations,
 
+    -- Same definition of expired / wasted stock as v_waste.
     (
-        SELECT COALESCE(SUM(b.qty_remaining), 0)
-        FROM inventory_batch b
-        WHERE b.expiry_date < CURDATE()
-          AND b.qty_remaining > 0
+        SELECT COALESCE(SUM(w.wasted_quantity), 0)
+        FROM v_waste w
     ) AS total_expired_units,
 
     (
         SELECT COUNT(*)
-        FROM inventory_batch b
-        WHERE b.expiry_date < CURDATE()
-          AND b.qty_remaining > 0
+        FROM v_waste w
     ) AS expired_batches;

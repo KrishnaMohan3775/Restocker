@@ -8,6 +8,12 @@
 -- schema selected. Safe to re-run (DROP ... IF EXISTS).
 -- Live STARTS is an absolute timestamp (see snapshot);
 -- here it is relative to the day the file is run.
+--
+-- Phase 2A (not yet applied to live): step 0 expires overdue
+-- donations and releases their reservations before batch statuses
+-- are updated. If step 0 fails, sp_expire_donations rolls back and
+-- the event stops with the error in the MySQL error log; every
+-- step is idempotent, so the next daily run retries everything.
 -- =====================================================
 
 -- Enable MySQL Event Scheduler (server-wide; needs SYSTEM_VARIABLES_ADMIN)
@@ -23,6 +29,9 @@ STARTS (CURRENT_DATE + INTERVAL 1 DAY)
 ON COMPLETION NOT PRESERVE
 ENABLE
 DO BEGIN
+
+    -- 0. Expire overdue donations and release their reservations
+    CALL sp_expire_donations();
 
     -- 1. Mark expired batches
     UPDATE inventory_batch

@@ -174,13 +174,19 @@ CREATE TABLE IF NOT EXISTS ngo (
 --   PENDING_APPROVAL -> (manager approves, stock reserved) -> OFFERED
 --   OFFERED -> ACCEPTED (NGO) | REJECTED (NGO, reservation released)
 --   ACCEPTED -> PICKED_UP (stock and reservation deducted)
+--   PENDING_APPROVAL / OFFERED / ACCEPTED
+--     -> CANCELLED (manager; reservation released)
+--     -> EXPIRED   (pickup_by passed; reservation released)
 -- offered_at is NULL until a manager approves the donation.
+-- Phase 2A: cancelled_by / cancelled_at added and default status
+-- changed to PENDING_APPROVAL (existing databases:
+-- db/migrations/phase2a_001_donation_cancellation.sql).
 CREATE TABLE IF NOT EXISTS donation (
     donation_id INT AUTO_INCREMENT PRIMARY KEY,
     batch_id INT NOT NULL,
     ngo_id INT NOT NULL,
     qty INT NOT NULL,
-    status VARCHAR(30) NOT NULL DEFAULT 'OFFERED',
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING_APPROVAL',
     offered_at DATETIME NULL,
     pickup_by DATE NOT NULL,
     offer_unit_price DECIMAL(10,2) NULL,
@@ -190,6 +196,8 @@ CREATE TABLE IF NOT EXISTS donation (
     picked_up_at DATETIME NULL,
     picked_up_qty INT NOT NULL DEFAULT 0,
     rejection_reason VARCHAR(255) NULL,
+    cancelled_by VARCHAR(100) NULL,
+    cancelled_at DATETIME NULL,
 
     CONSTRAINT chk_donation_qty
         CHECK (qty > 0),

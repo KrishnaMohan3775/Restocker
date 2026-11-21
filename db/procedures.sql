@@ -1,6 +1,9 @@
 
 -- =========================================================
--- RESTOCKER STORED PROCEDURES (7)
+-- RESTOCKER STORED PROCEDURES (9)
+-- Phase 2A (not yet applied to live): procedure 3 rewritten so a run
+-- cannot overbook an NGO; 4-7 validated (MYSQL_ERRNO 5400/5404/5409)
+-- and pickup fixed; 8-9 are new. Procedures 1-2 are unchanged.
 -- Synchronized with the live `restocker` database on 2026-11-21.
 -- Exact live definitions: db/snapshots/live_2026-11-21/procedures/
 -- Portable: no USE statement and no DEFINER; run with the target
@@ -216,132 +219,138 @@ END$$
 -- PROCEDURE 3: MATCH DONATIONS WITH NGOs
 -- Creates PENDING_APPROVAL donation records (no stock reserved yet)
 -- for high-risk batches (risk >= 0.70, >= 2 days to expiry).
--- Chooses the highest-capacity verified NGO that accepts the
--- category and still has kg capacity for the pickup date.
--- Quantity is limited by unreserved stock and NGO kg capacity.
--- Caller must COMMIT.
--- KNOWN ISSUE (Phase 2): rows inserted in the same run are not
--- counted against NGO capacity, so a run can overbook an NGO.
+-- Batches are matched one at a time (earliest expiry first). For
+-- each, the highest-capacity verified NGO that accepts the category
+-- and still has kg capacity on the pickup date is chosen. Used
+-- capacity includes donations created earlier in the same run, so
+-- an NGO is never booked beyond capacity_kg_per_day.
+-- Quantity is limited by unreserved stock and remaining capacity.
+-- Commits its own work. Returns donations_created.
 -- =========================================================
 
 DROP PROCEDURE IF EXISTS sp_match_donations$$
 
 CREATE PROCEDURE `sp_match_donations`()
 BEGIN
+    DECLARE v_done BOOLEAN DEFAULT FALSE;
+    DECLARE v_batch_id INT;
+    DECLARE v_available INT;
+    DECLARE v_expiry DATE;
+    DECLARE v_unit_weight DECIMAL(8,3);
+    DECLARE v_category VARCHAR(100);
+    DECLARE v_original_price DECIMAL(10,2);
+    DECLARE v_ngo_id INT;
+    DECLARE v_free_kg DECIMAL(14,3);
+    DECLARE v_qty INT;
+    DECLARE v_created INT DEFAULT 0;
 
-    INSERT INTO donation (
-        batch_id,
-        ngo_id,
-        qty,
-        status,
-        offered_at,
-        pickup_by,
-        offer_unit_price
-    )
-    SELECT
-        b.batch_id,
-        n.ngo_id,
+    DECLARE batch_cursor CURSOR FOR
+        SELECT b.batch_id,
+               b.qty_remaining - b.qty_reserved,
+               b.expiry_date,
+               p.unit_weight_kg,
+               c.name,
+               b.original_price
+        FROM inventory_batch b
+        JOIN product p
+            ON p.product_id = b.product_id
+        JOIN category c
+            ON c.category_id = p.category_id
+        WHERE b.expiry_date IS NOT NULL
+          AND DATEDIFF(b.expiry_date, CURDATE()) >= 2
+          AND b.risk_score >= 0.70
+          AND b.qty_remaining > b.qty_reserved
+          AND p.unit_weight_kg > 0
+          AND b.status IN ('ACTIVE', 'LOW_STOCK')
+          AND NOT EXISTS (
+              SELECT 1
+              FROM donation d
+              WHERE d.batch_id = b.batch_id
+                AND d.status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED')
+          )
+        ORDER BY b.expiry_date, b.risk_score DESC, b.batch_id;
 
-        LEAST(
-            b.qty_remaining - b.qty_reserved,
-            FLOOR(
-                (
-                    n.capacity_kg_per_day -
-                    COALESCE((
-                        SELECT SUM(d2.qty * p2.unit_weight_kg)
-                        FROM donation d2
-                        JOIN inventory_batch b2
-                            ON b2.batch_id = d2.batch_id
-                        JOIN product p2
-                            ON p2.product_id = b2.product_id
-                        WHERE d2.ngo_id = n.ngo_id
-                          AND d2.pickup_by = b.expiry_date
-                          AND d2.status IN (
-                              'PENDING_APPROVAL',
-                              'OFFERED',
-                              'ACCEPTED'
-                          )
-                    ), 0)
-                ) / p.unit_weight_kg
+    DECLARE CONTINUE HANDLER FOR NOT FOUND
+        SET v_done = TRUE;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    OPEN batch_cursor;
+
+    match_loop: LOOP
+        FETCH batch_cursor
+        INTO v_batch_id, v_available, v_expiry,
+             v_unit_weight, v_category, v_original_price;
+
+        IF v_done THEN
+            LEAVE match_loop;
+        END IF;
+
+        SET v_ngo_id = NULL;
+        SET v_free_kg = NULL;
+
+        SELECT x.ngo_id, x.free_kg
+        INTO v_ngo_id, v_free_kg
+        FROM (
+            SELECT
+                n.ngo_id,
+                n.capacity_kg_per_day,
+                n.capacity_kg_per_day - COALESCE((
+                    SELECT SUM(d.qty * p.unit_weight_kg)
+                    FROM donation d
+                    JOIN inventory_batch b
+                        ON b.batch_id = d.batch_id
+                    JOIN product p
+                        ON p.product_id = b.product_id
+                    WHERE d.ngo_id = n.ngo_id
+                      AND d.pickup_by = v_expiry
+                      AND d.status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED')
+                ), 0) AS free_kg
+            FROM ngo n
+            WHERE n.is_verified = 1
+              AND n.capacity_kg_per_day > 0
+              AND (
+                  n.accepts_categories IS NULL
+                  OR JSON_CONTAINS(n.accepts_categories, JSON_QUOTE(v_category))
+              )
+        ) x
+        WHERE x.free_kg >= v_unit_weight
+        ORDER BY x.capacity_kg_per_day DESC, x.ngo_id
+        LIMIT 1;
+
+        IF v_ngo_id IS NULL THEN
+            -- No NGO has room; the empty SELECT also set v_done.
+            SET v_done = FALSE;
+            ITERATE match_loop;
+        END IF;
+
+        SET v_qty = LEAST(v_available, FLOOR(v_free_kg / v_unit_weight));
+
+        IF v_qty > 0 THEN
+            INSERT INTO donation (
+                batch_id, ngo_id, qty, status,
+                offered_at, pickup_by, offer_unit_price
             )
-        ),
+            VALUES (
+                v_batch_id, v_ngo_id, v_qty, 'PENDING_APPROVAL',
+                NULL, v_expiry, ROUND(v_original_price * 0.50, 2)
+            );
 
-        'PENDING_APPROVAL',
-        NULL,
-        b.expiry_date,
-        ROUND(b.original_price * 0.50, 2)
+            SET v_created = v_created + 1;
+        END IF;
+    END LOOP;
 
-    FROM inventory_batch b
+    CLOSE batch_cursor;
 
-    JOIN product p
-        ON p.product_id = b.product_id
+    COMMIT;
 
-    JOIN category c
-        ON c.category_id = p.category_id
-
-    JOIN ngo n
-        ON n.is_verified = 1
-       AND n.capacity_kg_per_day > 0
-       AND (
-            n.accepts_categories IS NULL
-            OR JSON_CONTAINS(
-                n.accepts_categories,
-                JSON_QUOTE(c.name)
-            )
-       )
-
-    WHERE b.expiry_date IS NOT NULL
-      AND DATEDIFF(b.expiry_date, CURDATE()) >= 2
-      AND b.risk_score >= 0.70
-      AND b.qty_remaining > b.qty_reserved
-      AND p.unit_weight_kg > 0
-      AND b.status IN ('ACTIVE', 'LOW_STOCK')
-
-      AND NOT EXISTS (
-          SELECT 1
-          FROM donation d
-          WHERE d.batch_id = b.batch_id
-            AND d.status IN (
-                'PENDING_APPROVAL',
-                'OFFERED',
-                'ACCEPTED'
-            )
-      )
-
-      AND n.ngo_id = (
-          SELECT n2.ngo_id
-          FROM ngo n2
-          WHERE n2.is_verified = 1
-            AND n2.capacity_kg_per_day > 0
-            AND (
-                n2.accepts_categories IS NULL
-                OR JSON_CONTAINS(
-                    n2.accepts_categories,
-                    JSON_QUOTE(c.name)
-                )
-            )
-            AND (
-                n2.capacity_kg_per_day -
-                COALESCE((
-                    SELECT SUM(d3.qty * p3.unit_weight_kg)
-                    FROM donation d3
-                    JOIN inventory_batch b3
-                        ON b3.batch_id = d3.batch_id
-                    JOIN product p3
-                        ON p3.product_id = b3.product_id
-                    WHERE d3.ngo_id = n2.ngo_id
-                      AND d3.pickup_by = b.expiry_date
-                      AND d3.status IN (
-                          'PENDING_APPROVAL',
-                          'OFFERED',
-                          'ACCEPTED'
-                      )
-                ), 0)
-            ) >= p.unit_weight_kg
-          ORDER BY n2.capacity_kg_per_day DESC, n2.ngo_id
-          LIMIT 1
-      );
-
+    SELECT v_created AS donations_created;
 END$$
 
 
@@ -360,8 +369,8 @@ CREATE PROCEDURE `sp_approve_donation`(
 BEGIN
     DECLARE v_batch_id INT;
     DECLARE v_qty INT;
-    DECLARE v_status VARCHAR(30);
-    DECLARE v_remaining INT;
+    DECLARE v_status VARCHAR(30) DEFAULT NULL;
+    DECLARE v_remaining INT DEFAULT NULL;
     DECLARE v_reserved INT;
     DECLARE v_batch_status VARCHAR(30);
     DECLARE v_expiry DATE;
@@ -372,9 +381,14 @@ BEGIN
         RESIGNAL;
     END;
 
+    IF p_donation_id IS NULL OR p_donation_id <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Invalid donation ID';
+    END IF;
+
     IF p_approved_by IS NULL OR TRIM(p_approved_by) = '' THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Manager ID is required';
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Manager ID is required';
     END IF;
 
     START TRANSACTION;
@@ -385,9 +399,14 @@ BEGIN
     WHERE donation_id = p_donation_id
     FOR UPDATE;
 
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Donation not found';
+    END IF;
+
     IF v_status <> 'PENDING_APPROVAL' THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Donation is not pending approval';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Donation is not pending approval';
     END IF;
 
     SELECT qty_remaining, qty_reserved, status, expiry_date
@@ -396,16 +415,21 @@ BEGIN
     WHERE batch_id = v_batch_id
     FOR UPDATE;
 
+    IF v_remaining IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Inventory batch not found';
+    END IF;
+
     IF v_remaining - v_reserved < v_qty THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Insufficient unreserved inventory';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Insufficient unreserved inventory';
     END IF;
 
     IF v_batch_status NOT IN ('ACTIVE', 'LOW_STOCK')
        OR v_expiry IS NULL
        OR DATEDIFF(v_expiry, CURDATE()) < 2 THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Batch no longer meets donation eligibility';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Batch no longer meets donation eligibility';
     END IF;
 
     UPDATE inventory_batch
@@ -414,7 +438,7 @@ BEGIN
 
     UPDATE donation
     SET status = 'OFFERED',
-        approved_by = p_approved_by,
+        approved_by = TRIM(p_approved_by),
         approved_at = CURRENT_TIMESTAMP,
         offered_at = CURRENT_TIMESTAMP
     WHERE donation_id = p_donation_id;
@@ -428,7 +452,7 @@ END$$
 -- =========================================================
 -- PROCEDURE 5: NGO ACCEPTS DONATION
 -- OFFERED -> ACCEPTED. Does not change inventory.
--- KNOWN ISSUE (Phase 2): unknown donation_id returns success.
+-- Rejected once the pickup deadline (pickup_by) has passed.
 -- =========================================================
 
 DROP PROCEDURE IF EXISTS sp_accept_donation$$
@@ -437,7 +461,8 @@ CREATE PROCEDURE `sp_accept_donation`(
     IN p_donation_id INT
 )
 BEGIN
-    DECLARE v_status VARCHAR(30);
+    DECLARE v_status VARCHAR(30) DEFAULT NULL;
+    DECLARE v_pickup_by DATE;
 
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -445,17 +470,32 @@ BEGIN
         RESIGNAL;
     END;
 
+    IF p_donation_id IS NULL OR p_donation_id <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Invalid donation ID';
+    END IF;
+
     START TRANSACTION;
 
-    SELECT status
-    INTO v_status
+    SELECT status, pickup_by
+    INTO v_status, v_pickup_by
     FROM donation
     WHERE donation_id = p_donation_id
     FOR UPDATE;
 
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Donation not found';
+    END IF;
+
     IF v_status <> 'OFFERED' THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Only offered donations can be accepted';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Only offered donations can be accepted';
+    END IF;
+
+    IF v_pickup_by < CURDATE() THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Donation pickup deadline has passed';
     END IF;
 
     UPDATE donation
@@ -472,7 +512,6 @@ END$$
 -- =========================================================
 -- PROCEDURE 6: NGO REJECTS DONATION
 -- OFFERED -> REJECTED. Releases the stock reservation.
--- KNOWN ISSUE (Phase 2): unknown donation_id returns success.
 -- =========================================================
 
 DROP PROCEDURE IF EXISTS sp_reject_donation$$
@@ -484,14 +523,19 @@ CREATE PROCEDURE `sp_reject_donation`(
 BEGIN
     DECLARE v_batch_id INT;
     DECLARE v_qty INT;
-    DECLARE v_status VARCHAR(30);
-    DECLARE v_reserved INT;
+    DECLARE v_status VARCHAR(30) DEFAULT NULL;
+    DECLARE v_reserved INT DEFAULT NULL;
 
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
         ROLLBACK;
         RESIGNAL;
     END;
+
+    IF p_donation_id IS NULL OR p_donation_id <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Invalid donation ID';
+    END IF;
 
     START TRANSACTION;
 
@@ -501,9 +545,14 @@ BEGIN
     WHERE donation_id = p_donation_id
     FOR UPDATE;
 
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Donation not found';
+    END IF;
+
     IF v_status <> 'OFFERED' THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Only offered donations can be rejected';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Only offered donations can be rejected';
     END IF;
 
     SELECT qty_reserved
@@ -512,9 +561,14 @@ BEGIN
     WHERE batch_id = v_batch_id
     FOR UPDATE;
 
+    IF v_reserved IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Inventory batch not found';
+    END IF;
+
     IF v_reserved < v_qty THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Reservation quantity is inconsistent';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Reservation quantity is inconsistent';
     END IF;
 
     UPDATE inventory_batch
@@ -537,9 +591,11 @@ END$$
 -- PROCEDURE 7: COMPLETE DONATION PICKUP
 -- ACCEPTED -> PICKED_UP. Deducts qty_remaining and qty_reserved
 -- and records picked_up_qty / picked_up_at.
--- KNOWN ISSUE (Phase 2): status CASE is evaluated after qty_remaining
--- is updated, so DEPLETED is set incorrectly; unknown donation_id
--- and NULL qty return success.
+-- New quantities are computed from the values read under the row
+-- lock, so the batch becomes DEPLETED only when the resulting
+-- qty_remaining is zero; otherwise its status is left unchanged.
+-- Rejected once the pickup deadline (pickup_by) has passed, or if
+-- the batch is not ACTIVE/LOW_STOCK or is past its expiry date.
 -- =========================================================
 
 DROP PROCEDURE IF EXISTS sp_complete_donation_pickup$$
@@ -551,9 +607,14 @@ CREATE PROCEDURE `sp_complete_donation_pickup`(
 BEGIN
     DECLARE v_batch_id INT;
     DECLARE v_donation_qty INT;
-    DECLARE v_status VARCHAR(30);
+    DECLARE v_status VARCHAR(30) DEFAULT NULL;
+    DECLARE v_pickup_by DATE;
     DECLARE v_reserved INT;
-    DECLARE v_remaining INT;
+    DECLARE v_remaining INT DEFAULT NULL;
+    DECLARE v_new_remaining INT;
+    DECLARE v_new_reserved INT;
+    DECLARE v_batch_status VARCHAR(30);
+    DECLARE v_expiry DATE;
 
     DECLARE EXIT HANDLER FOR SQLEXCEPTION
     BEGIN
@@ -561,48 +622,77 @@ BEGIN
         RESIGNAL;
     END;
 
-    IF p_picked_up_qty <= 0 THEN
+    IF p_donation_id IS NULL OR p_donation_id <= 0 THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Pickup quantity must be positive';
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Invalid donation ID';
+    END IF;
+
+    IF p_picked_up_qty IS NULL OR p_picked_up_qty <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Pickup quantity must be positive';
     END IF;
 
     START TRANSACTION;
 
-    SELECT batch_id, qty, status
-    INTO v_batch_id, v_donation_qty, v_status
+    SELECT batch_id, qty, status, pickup_by
+    INTO v_batch_id, v_donation_qty, v_status, v_pickup_by
     FROM donation
     WHERE donation_id = p_donation_id
     FOR UPDATE;
 
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Donation not found';
+    END IF;
+
     IF v_status <> 'ACCEPTED' THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Only accepted donations can be picked up';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Only accepted donations can be picked up';
+    END IF;
+
+    IF v_pickup_by < CURDATE() THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Donation pickup deadline has passed';
     END IF;
 
     IF p_picked_up_qty <> v_donation_qty THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Pickup quantity must match donation quantity';
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Pickup quantity must match donation quantity';
     END IF;
 
-    SELECT qty_remaining, qty_reserved
-    INTO v_remaining, v_reserved
+    SELECT qty_remaining, qty_reserved, status, expiry_date
+    INTO v_remaining, v_reserved, v_batch_status, v_expiry
     FROM inventory_batch
     WHERE batch_id = v_batch_id
     FOR UPDATE;
 
+    IF v_remaining IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Inventory batch not found';
+    END IF;
+
+    IF v_batch_status NOT IN ('ACTIVE', 'LOW_STOCK')
+       OR (v_expiry IS NOT NULL AND v_expiry < CURDATE()) THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Batch is expired or not eligible for pickup';
+    END IF;
+
     IF v_reserved < p_picked_up_qty
        OR v_remaining < p_picked_up_qty THEN
         SIGNAL SQLSTATE '45000'
-        SET MESSAGE_TEXT = 'Insufficient reserved inventory for pickup';
+        SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Insufficient reserved inventory for pickup';
     END IF;
 
+    SET v_new_remaining = v_remaining - p_picked_up_qty;
+    SET v_new_reserved  = v_reserved - p_picked_up_qty;
+
     UPDATE inventory_batch
-    SET qty_remaining = qty_remaining - p_picked_up_qty,
-        qty_reserved = qty_reserved - p_picked_up_qty,
-        status = CASE
-            WHEN qty_remaining = p_picked_up_qty THEN 'DEPLETED'
+    SET status = CASE
+            WHEN v_new_remaining = 0 THEN 'DEPLETED'
             ELSE status
-        END
+        END,
+        qty_remaining = v_new_remaining,
+        qty_reserved = v_new_reserved
     WHERE batch_id = v_batch_id;
 
     UPDATE donation
@@ -614,6 +704,188 @@ BEGIN
     COMMIT;
 
     SELECT 'Donation pickup completed and inventory deducted' AS result;
+END$$
+
+
+-- =========================================================
+-- PROCEDURE 8: CANCEL DONATION (manager)
+-- PENDING_APPROVAL / OFFERED / ACCEPTED -> CANCELLED, before pickup.
+-- OFFERED and ACCEPTED hold a reservation, which is released.
+-- Never changes qty_remaining. Records cancelled_by / cancelled_at.
+-- =========================================================
+
+DROP PROCEDURE IF EXISTS sp_cancel_donation$$
+
+CREATE PROCEDURE `sp_cancel_donation`(
+    IN p_donation_id INT,
+    IN p_cancelled_by VARCHAR(100)
+)
+BEGIN
+    DECLARE v_batch_id INT;
+    DECLARE v_qty INT;
+    DECLARE v_status VARCHAR(30) DEFAULT NULL;
+    DECLARE v_reserved INT DEFAULT NULL;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    IF p_donation_id IS NULL OR p_donation_id <= 0 THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Invalid donation ID';
+    END IF;
+
+    IF p_cancelled_by IS NULL OR TRIM(p_cancelled_by) = '' THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5400, MESSAGE_TEXT = 'Cancelled-by user ID is required';
+    END IF;
+
+    START TRANSACTION;
+
+    SELECT batch_id, qty, status
+    INTO v_batch_id, v_qty, v_status
+    FROM donation
+    WHERE donation_id = p_donation_id
+    FOR UPDATE;
+
+    IF v_status IS NULL THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Donation not found';
+    END IF;
+
+    IF v_status NOT IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED') THEN
+        SIGNAL SQLSTATE '45000'
+        SET MYSQL_ERRNO = 5409,
+            MESSAGE_TEXT = 'Only pending, offered or accepted donations can be cancelled';
+    END IF;
+
+    IF v_status IN ('OFFERED', 'ACCEPTED') THEN
+        SELECT qty_reserved
+        INTO v_reserved
+        FROM inventory_batch
+        WHERE batch_id = v_batch_id
+        FOR UPDATE;
+
+        IF v_reserved IS NULL THEN
+            SIGNAL SQLSTATE '45000'
+            SET MYSQL_ERRNO = 5404, MESSAGE_TEXT = 'Inventory batch not found';
+        END IF;
+
+        IF v_reserved < v_qty THEN
+            SIGNAL SQLSTATE '45000'
+            SET MYSQL_ERRNO = 5409, MESSAGE_TEXT = 'Reservation quantity is inconsistent';
+        END IF;
+
+        UPDATE inventory_batch
+        SET qty_reserved = qty_reserved - v_qty
+        WHERE batch_id = v_batch_id;
+    END IF;
+
+    UPDATE donation
+    SET status = 'CANCELLED',
+        cancelled_by = TRIM(p_cancelled_by),
+        cancelled_at = CURRENT_TIMESTAMP
+    WHERE donation_id = p_donation_id;
+
+    COMMIT;
+
+    SELECT
+        CASE WHEN v_status = 'PENDING_APPROVAL'
+             THEN 'Donation cancelled'
+             ELSE 'Donation cancelled and stock reservation released'
+        END AS result;
+END$$
+
+
+-- =========================================================
+-- PROCEDURE 9: EXPIRE OVERDUE DONATIONS
+-- Open donations (PENDING_APPROVAL / OFFERED / ACCEPTED) whose
+-- pickup_by date has passed become EXPIRED. Reservations held by
+-- OFFERED / ACCEPTED donations are released in the same transaction.
+-- Per batch: released = LEAST(expiring, GREATEST(qty_reserved - other, 0)),
+-- where expiring / other = qty of overdue / still-valid OFFERED and
+-- ACCEPTED donations, so units owned by valid donations are never
+-- released. Batches where qty_reserved <> expiring + other are
+-- counted in inconsistent_batches for manual review.
+-- Idempotent; called daily by ev_daily_expiry_check.
+-- =========================================================
+
+DROP PROCEDURE IF EXISTS sp_expire_donations$$
+
+CREATE PROCEDURE `sp_expire_donations`()
+BEGIN
+    DECLARE v_candidates INT DEFAULT 0;
+    DECLARE v_inconsistent INT DEFAULT 0;
+    DECLARE v_units INT DEFAULT 0;
+    DECLARE v_released INT DEFAULT 0;
+    DECLARE v_expired INT DEFAULT 0;
+
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+    BEGIN
+        ROLLBACK;
+        RESIGNAL;
+    END;
+
+    START TRANSACTION;
+
+    -- Lock the overdue open donations first (same lock order as the
+    -- other donation procedures: donation, then inventory_batch).
+    SELECT COUNT(*)
+    INTO v_candidates
+    FROM donation
+    WHERE status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED')
+      AND pickup_by < CURDATE()
+    FOR UPDATE;
+
+    SELECT
+        COALESCE(SUM(LEAST(x.expiring_qty, GREATEST(b.qty_reserved - x.other_qty, 0)) > 0), 0),
+        COALESCE(SUM(LEAST(x.expiring_qty, GREATEST(b.qty_reserved - x.other_qty, 0))), 0),
+        COALESCE(SUM(b.qty_reserved <> x.expiring_qty + x.other_qty), 0)
+    INTO v_released, v_units, v_inconsistent
+    FROM inventory_batch b
+    JOIN
+    (
+        SELECT batch_id,
+               SUM(CASE WHEN pickup_by < CURDATE() THEN qty ELSE 0 END) AS expiring_qty,
+               SUM(CASE WHEN pickup_by >= CURDATE() THEN qty ELSE 0 END) AS other_qty
+        FROM donation
+        WHERE status IN ('OFFERED', 'ACCEPTED')
+        GROUP BY batch_id
+        HAVING expiring_qty > 0
+    ) x
+        ON x.batch_id = b.batch_id
+    FOR UPDATE;
+
+    UPDATE inventory_batch b
+    JOIN
+    (
+        SELECT batch_id,
+               SUM(CASE WHEN pickup_by < CURDATE() THEN qty ELSE 0 END) AS expiring_qty,
+               SUM(CASE WHEN pickup_by >= CURDATE() THEN qty ELSE 0 END) AS other_qty
+        FROM donation
+        WHERE status IN ('OFFERED', 'ACCEPTED')
+        GROUP BY batch_id
+        HAVING expiring_qty > 0
+    ) x
+        ON x.batch_id = b.batch_id
+    SET b.qty_reserved = b.qty_reserved - LEAST(x.expiring_qty, GREATEST(b.qty_reserved - x.other_qty, 0));
+
+    UPDATE donation
+    SET status = 'EXPIRED'
+    WHERE status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED')
+      AND pickup_by < CURDATE();
+
+    SET v_expired = ROW_COUNT();
+
+    COMMIT;
+
+    SELECT
+        v_expired AS expired_donations,
+        v_released AS batches_released,
+        v_units AS units_released,
+        v_inconsistent AS inconsistent_batches;
 END$$
 
 DELIMITER ;
