@@ -1,10 +1,19 @@
-
-USE restocker;
-
 -- =====================================================
 -- RESTOCKER: EXPIRY-AWARE INVENTORY MANAGEMENT
 -- Approved design: 8 entities
 -- MySQL 8.0+
+--
+-- Synchronized with the live `restocker` database on 2026-11-21.
+-- Exact live definitions: db/snapshots/live_2026-11-21/
+--
+-- Portable: no USE statement. Select the target schema first,
+-- e.g. in Workbench set the default schema, or run:
+--   CREATE DATABASE restocker
+--       DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+--   USE restocker;
+--
+-- Load order: schema.sql -> seed/*.sql -> views.sql ->
+--             procedures.sql -> triggers.sql -> events.sql
 -- =====================================================
 
 -- 1. CATEGORY
@@ -15,7 +24,7 @@ CREATE TABLE IF NOT EXISTS category (
     shelf_life_days INT NULL,
     CONSTRAINT chk_category_shelf_life
         CHECK (shelf_life_days IS NULL OR shelf_life_days > 0)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 2. SUPPLIER
@@ -25,10 +34,12 @@ CREATE TABLE IF NOT EXISTS supplier (
     lead_time_days INT NOT NULL DEFAULT 0,
     CONSTRAINT chk_supplier_lead_time
         CHECK (lead_time_days >= 0)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 3. PRODUCT
+-- unit_weight_kg is used by sp_match_donations to convert
+-- units into NGO capacity (kg per day).
 CREATE TABLE IF NOT EXISTS product (
     product_id INT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(150) NOT NULL,
@@ -37,6 +48,7 @@ CREATE TABLE IF NOT EXISTS product (
     reorder_level INT NOT NULL DEFAULT 0,
     category_id INT NOT NULL,
     supplier_id INT NOT NULL,
+    unit_weight_kg DECIMAL(8,3) NULL,
 
     CONSTRAINT chk_product_base_price
         CHECK (base_price >= 0),
@@ -44,6 +56,8 @@ CREATE TABLE IF NOT EXISTS product (
         CHECK (unit_cost >= 0),
     CONSTRAINT chk_product_reorder_level
         CHECK (reorder_level >= 0),
+    CONSTRAINT chk_product_unit_weight
+        CHECK (unit_weight_kg IS NULL OR unit_weight_kg > 0),
 
     CONSTRAINT fk_product_category
         FOREIGN KEY (category_id)
@@ -59,10 +73,12 @@ CREATE TABLE IF NOT EXISTS product (
 
     INDEX idx_product_category (category_id),
     INDEX idx_product_supplier (supplier_id)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 4. INVENTORY_BATCH
+-- original_price: price at receipt; markdowns are computed from it.
+-- qty_reserved:   units held for approved donations; not sellable.
 CREATE TABLE IF NOT EXISTS inventory_batch (
     batch_id INT AUTO_INCREMENT PRIMARY KEY,
     product_id INT NOT NULL,
@@ -73,15 +89,21 @@ CREATE TABLE IF NOT EXISTS inventory_batch (
     current_price DECIMAL(10,2) NOT NULL,
     risk_score DECIMAL(5,4) NOT NULL DEFAULT 0.0000,
     status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
+    original_price DECIMAL(10,2) NOT NULL,
+    qty_reserved INT NOT NULL DEFAULT 0,
 
     CONSTRAINT chk_batch_qty_received
         CHECK (qty_received > 0),
     CONSTRAINT chk_batch_qty_remaining
         CHECK (qty_remaining >= 0 AND qty_remaining <= qty_received),
+    CONSTRAINT chk_batch_qty_reserved
+        CHECK (qty_reserved >= 0 AND qty_reserved <= qty_remaining),
     CONSTRAINT chk_batch_dates
         CHECK (expiry_date IS NULL OR expiry_date >= received_date),
     CONSTRAINT chk_batch_current_price
         CHECK (current_price >= 0),
+    CONSTRAINT chk_batch_original_price
+        CHECK (original_price >= 0),
     CONSTRAINT chk_batch_risk_score
         CHECK (risk_score BETWEEN 0 AND 1),
     CONSTRAINT chk_batch_status
@@ -98,7 +120,7 @@ CREATE TABLE IF NOT EXISTS inventory_batch (
     INDEX idx_batch_expiry (expiry_date),
     INDEX idx_batch_fefo (product_id, expiry_date, status),
     INDEX idx_batch_status (status)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 5. PRICE_CHANGE
@@ -125,7 +147,7 @@ CREATE TABLE IF NOT EXISTS price_change (
         ON DELETE RESTRICT,
 
     INDEX idx_price_change_batch_date (batch_id, changed_at)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 6. NGO
@@ -144,24 +166,39 @@ CREATE TABLE IF NOT EXISTS ngo (
         CHECK (lat IS NULL OR lat BETWEEN -90 AND 90),
     CONSTRAINT chk_ngo_lng
         CHECK (lng IS NULL OR lng BETWEEN -180 AND 180)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 7. DONATION
+-- Lifecycle (see procedures.sql):
+--   PENDING_APPROVAL -> (manager approves, stock reserved) -> OFFERED
+--   OFFERED -> ACCEPTED (NGO) | REJECTED (NGO, reservation released)
+--   ACCEPTED -> PICKED_UP (stock and reservation deducted)
+-- offered_at is NULL until a manager approves the donation.
 CREATE TABLE IF NOT EXISTS donation (
     donation_id INT AUTO_INCREMENT PRIMARY KEY,
     batch_id INT NOT NULL,
     ngo_id INT NOT NULL,
     qty INT NOT NULL,
     status VARCHAR(30) NOT NULL DEFAULT 'OFFERED',
-    offered_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    offered_at DATETIME NULL,
     pickup_by DATE NOT NULL,
+    offer_unit_price DECIMAL(10,2) NULL,
+    approved_by VARCHAR(100) NULL,
+    approved_at DATETIME NULL,
+    responded_at DATETIME NULL,
+    picked_up_at DATETIME NULL,
+    picked_up_qty INT NOT NULL DEFAULT 0,
+    rejection_reason VARCHAR(255) NULL,
 
     CONSTRAINT chk_donation_qty
         CHECK (qty > 0),
+    CONSTRAINT chk_donation_picked_up_qty
+        CHECK (picked_up_qty >= 0 AND picked_up_qty <= qty),
     CONSTRAINT chk_donation_status
-        CHECK (status IN ('OFFERED', 'ACCEPTED',
-                          'REJECTED', 'PICKED_UP', 'CANCELLED')),
+        CHECK (status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED',
+                          'REJECTED', 'PICKED_UP', 'CANCELLED',
+                          'EXPIRED')),
 
     CONSTRAINT fk_donation_batch
         FOREIGN KEY (batch_id)
@@ -178,7 +215,7 @@ CREATE TABLE IF NOT EXISTS donation (
     INDEX idx_donation_batch (batch_id),
     INDEX idx_donation_ngo (ngo_id),
     INDEX idx_donation_status (status)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 
 -- 8. SALE (combined SALE + SALE_ITEM)
@@ -213,4 +250,4 @@ CREATE TABLE IF NOT EXISTS sale (
     INDEX idx_sale_batch (batch_id),
     INDEX idx_sale_date (sale_date),
     INDEX idx_sale_transaction_date (sale_id, sale_date)
-) ENGINE=InnoDB;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

@@ -173,7 +173,7 @@ def report_waste():
     return list_response(fetch_all("""
         SELECT batch_id, product_id, product_name, category_name,
                qty_received, wasted_quantity, received_date,
-               expiry_date, current_price, estimated_waste_value
+               expiry_date, current_price, estimated_waste_cost
         FROM v_waste
         ORDER BY expiry_date, batch_id
     """))

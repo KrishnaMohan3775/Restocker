@@ -1,0 +1,219 @@
+{
+  "captured_at": "2026-11-21T22:11:16+05:30",
+  "database": "restocker",
+  "server_version": "8.0.37",
+  "event_scheduler": "ON",
+  "objects": [
+    {
+      "kind": "DATABASE",
+      "name": "restocker",
+      "file": "database/restocker.sql",
+      "sha256": "bc43989f4e8baff97252e7428dd2ea5930b16f362f8187fb1fddafc0902d32c0"
+    },
+    {
+      "kind": "TABLE",
+      "name": "category",
+      "file": "tables/category.sql",
+      "sha256": "c3dc7dbd7961b82a7434d8c99234dee81e16d40ed4a09dd9b0265749c8bc2587"
+    },
+    {
+      "kind": "TABLE",
+      "name": "donation",
+      "file": "tables/donation.sql",
+      "sha256": "70584a60ceb25720c721918d14a35311e9de2e9fa39c71607bac8ef4122064ce"
+    },
+    {
+      "kind": "TABLE",
+      "name": "inventory_batch",
+      "file": "tables/inventory_batch.sql",
+      "sha256": "2eb3f3b42887f1de27c802bd1e1030a147475af9024377cec3fce993ca4e72d9"
+    },
+    {
+      "kind": "TABLE",
+      "name": "ngo",
+      "file": "tables/ngo.sql",
+      "sha256": "fa75a9ad04c5f18804161a42c4933a19431977912f347bec7ef6c0070a6964a7"
+    },
+    {
+      "kind": "TABLE",
+      "name": "price_change",
+      "file": "tables/price_change.sql",
+      "sha256": "b5cdc4f3b3f1d663597e284d44c3657e1a1e0af71efd3663807c472cbaf2ee2b"
+    },
+    {
+      "kind": "TABLE",
+      "name": "product",
+      "file": "tables/product.sql",
+      "sha256": "9f7662441a390b1c9e1730f736e2f307ae220d7860cc52a168a5736563d5343b"
+    },
+    {
+      "kind": "TABLE",
+      "name": "sale",
+      "file": "tables/sale.sql",
+      "sha256": "5e7339b2a38ad5f276ce4d8c1bedcbe153303439aeba2abbd85724be1445a450"
+    },
+    {
+      "kind": "TABLE",
+      "name": "supplier",
+      "file": "tables/supplier.sql",
+      "sha256": "908295949bb4aac75da571d980735d325b4f9a2f38531f0975e6fdb24f04eb6e"
+    },
+    {
+      "kind": "VIEW",
+      "name": "v_expiring_soon",
+      "file": "views/v_expiring_soon.sql",
+      "sha256": "abcc8cd395a78706d846f21dc09f7d744f10e841b492f0f5ad90de9c54311177",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci"
+    },
+    {
+      "kind": "VIEW",
+      "name": "v_impact",
+      "file": "views/v_impact.sql",
+      "sha256": "9e1f7c2b9153b7a2bc25c21fa8275390d6ef7d947b1c40926447df806eae66b5",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci"
+    },
+    {
+      "kind": "VIEW",
+      "name": "v_low_stock",
+      "file": "views/v_low_stock.sql",
+      "sha256": "a636b5a795467b801a737298a76bfc1a64fd85229bb07510dd85a9fed93c5182",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci"
+    },
+    {
+      "kind": "VIEW",
+      "name": "v_waste",
+      "file": "views/v_waste.sql",
+      "sha256": "e99e3452686dd7faf2a9de19fa24f3af5fd0242f0838eef3e79c7deb92e0f5e9",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_accept_donation",
+      "file": "procedures/sp_accept_donation.sql",
+      "sha256": "0674fd84acad4c03dce217669d317b1bdfde0233130226867665fc775e903ec3",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_apply_markdowns",
+      "file": "procedures/sp_apply_markdowns.sql",
+      "sha256": "a626bad7a9d8e91ebad67d20714ccbf11bba50957efb2eb9641f02155e8b96eb",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_approve_donation",
+      "file": "procedures/sp_approve_donation.sql",
+      "sha256": "d6dadf95dab31b8526e61101db36d476f48621fe37974abc738ff93e512f8c20",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_complete_donation_pickup",
+      "file": "procedures/sp_complete_donation_pickup.sql",
+      "sha256": "398dd25982375a0c7103bf405a848b1a2070443b2f3649fa181140bcc65e4aec",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_match_donations",
+      "file": "procedures/sp_match_donations.sql",
+      "sha256": "44e23e7c74753eac7f9a4a0bc8a8b99b3e96d9f4344ea8c199641cbb8b56fa5a",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_place_sale",
+      "file": "procedures/sp_place_sale.sql",
+      "sha256": "6177e48acae651a14f7ef3ee15a2c750770a90b84c48e1c9545fd160e88f5f02",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "PROCEDURE",
+      "name": "sp_reject_donation",
+      "file": "procedures/sp_reject_donation.sql",
+      "sha256": "578fbce8c8c547150faf7fa999b8e95c941e6c39c80fb41ec349e7060334c4eb",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "trg_deduct_stock_after_sale",
+      "file": "triggers/trg_deduct_stock_after_sale.sql",
+      "sha256": "ad7a06528553d3dabb890083e4a6ac7c6591c8ea33d0e24b5bbd92c1578df632",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "trg_log_price_change",
+      "file": "triggers/trg_log_price_change.sql",
+      "sha256": "9ffcaf3f704ba5c9e75840d3f7d22405cbb87a4a54748a72e9082109d1729e82",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "trg_validate_sale_stock",
+      "file": "triggers/trg_validate_sale_stock.sql",
+      "sha256": "1673f5f09991d6ea96ef1ed3f4584557410bd3092ad09d032810d3dd8e6bda3b",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    },
+    {
+      "kind": "EVENT",
+      "name": "ev_daily_expiry_check",
+      "file": "events/ev_daily_expiry_check.sql",
+      "sha256": "bb1fe49382ce2a0a03250252aced3caeec0713d6ba579f16c690c521d2959dcf",
+      "sql_mode": "ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION",
+      "time_zone": "SYSTEM",
+      "character_set_client": "utf8mb4",
+      "collation_connection": "utf8mb4_0900_ai_ci",
+      "Database Collation": "utf8mb4_unicode_ci"
+    }
+  ],
+  "event_details": [
+    {
+      "EVENT_NAME": "ev_daily_expiry_check",
+      "STATUS": "ENABLED",
+      "EVENT_TYPE": "RECURRING",
+      "INTERVAL_VALUE": "1",
+      "INTERVAL_FIELD": "DAY",
+      "STARTS": "2026-11-21T00:00:00",
+      "ENDS": null,
+      "ON_COMPLETION": "NOT PRESERVE",
+      "LAST_EXECUTED": "2026-11-21T00:00:00",
+      "TIME_ZONE": "SYSTEM"
+    }
+  ]
+}

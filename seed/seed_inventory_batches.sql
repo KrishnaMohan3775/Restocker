@@ -1,6 +1,15 @@
 
 USE restocker;
 
+-- =====================================================
+-- RESTOCKER INVENTORY BATCH SEED
+-- WARNING: rebuild-only. On a populated database the
+-- ON DUPLICATE KEY UPDATE below resets quantities, dates,
+-- prices and status of the seeded batches (1011-1303).
+-- original_price is set on insert only and is never
+-- overwritten on re-run.
+-- =====================================================
+
 INSERT INTO inventory_batch (
     batch_id,
     product_id,
@@ -10,7 +19,8 @@ INSERT INTO inventory_batch (
     expiry_date,
     current_price,
     risk_score,
-    status
+    status,
+    original_price
 )
 SELECT
     (1000 + p.product_id * 10 + b.batch_no) AS batch_id,
@@ -52,7 +62,9 @@ SELECT
         ELSE 0.20
     END AS risk_score,
 
-    'ACTIVE' AS status
+    'ACTIVE' AS status,
+
+    p.base_price AS original_price
 
 FROM product p
 JOIN category c ON p.category_id = c.category_id

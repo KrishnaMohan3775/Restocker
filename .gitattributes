@@ -1,0 +1,2 @@
+# Live DB snapshots must stay byte-exact (SHA-256 in manifest.json).
+db/snapshots/** -text

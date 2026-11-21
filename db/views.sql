@@ -1,8 +1,12 @@
-
-USE restocker;
-
 -- =====================================================
 -- RESTOCKER REPORTING VIEWS
+--
+-- Synchronized with the live `restocker` database on 2026-11-21.
+-- Exact live definitions: db/snapshots/live_2026-11-21/views/
+-- Portable: run with the target schema selected (no USE).
+--
+-- "Available" stock = qty_remaining - qty_reserved
+-- (reserved units are held for approved donations).
 -- =====================================================
 
 -- 1. EXPIRING SOON
@@ -33,7 +37,8 @@ WHERE b.expiry_date BETWEEN CURDATE()
 
 -- =====================================================
 -- 2. LOW STOCK
--- Aggregates stock across ALL batches of each product.
+-- Aggregates available (unreserved, unexpired) stock across
+-- ALL batches of each product.
 -- =====================================================
 
 CREATE OR REPLACE VIEW v_low_stock AS
@@ -47,7 +52,7 @@ SELECT
             WHEN b.status IN ('ACTIVE', 'LOW_STOCK')
                  AND (b.expiry_date IS NULL
                       OR b.expiry_date >= CURDATE())
-            THEN b.qty_remaining
+            THEN GREATEST(b.qty_remaining - b.qty_reserved, 0)
             ELSE 0
         END
     ), 0) AS total_available_stock
@@ -66,7 +71,8 @@ HAVING total_available_stock <= p.reorder_level;
 
 -- =====================================================
 -- 3. WASTE
--- Shows expired batches with remaining unsold stock.
+-- Expired batches with remaining stock. Wasted quantity
+-- excludes reserved units; cost is estimated at unit_cost.
 -- =====================================================
 
 CREATE OR REPLACE VIEW v_waste AS
@@ -76,12 +82,14 @@ SELECT
     p.name AS product_name,
     c.name AS category_name,
     b.qty_received,
-    b.qty_remaining AS wasted_quantity,
+    GREATEST(b.qty_remaining - b.qty_reserved, 0)
+        AS wasted_quantity,
     b.received_date,
     b.expiry_date,
     b.current_price,
-    ROUND(b.qty_remaining * b.current_price, 2)
-        AS estimated_waste_value
+    ROUND(GREATEST(b.qty_remaining - b.qty_reserved, 0)
+          * p.unit_cost, 2)
+        AS estimated_waste_cost
 FROM inventory_batch b
 JOIN product p
     ON p.product_id = b.product_id
@@ -93,14 +101,14 @@ WHERE b.expiry_date < CURDATE()
 
 -- =====================================================
 -- 4. IMPACT
--- Summarizes completed donations and expired stock.
--- Quantities are units, not kilograms.
+-- Summarizes completed donations (actual picked-up units)
+-- and expired stock. Quantities are units, not kilograms.
 -- =====================================================
 
 CREATE OR REPLACE VIEW v_impact AS
 SELECT
     (
-        SELECT COALESCE(SUM(d.qty), 0)
+        SELECT COALESCE(SUM(d.picked_up_qty), 0)
         FROM donation d
         WHERE d.status = 'PICKED_UP'
     ) AS total_units_donated,

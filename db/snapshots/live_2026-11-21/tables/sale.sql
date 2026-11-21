@@ -1,0 +1,20 @@
+CREATE TABLE `sale` (
+  `sale_line_id` bigint NOT NULL AUTO_INCREMENT,
+  `sale_id` bigint NOT NULL,
+  `batch_id` int NOT NULL,
+  `sale_date` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `channel` varchar(30) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `qty` int NOT NULL,
+  `unit_price` decimal(10,2) NOT NULL,
+  `discount` decimal(5,2) NOT NULL DEFAULT '0.00',
+  PRIMARY KEY (`sale_line_id`),
+  KEY `idx_sale_id` (`sale_id`),
+  KEY `idx_sale_batch` (`batch_id`),
+  KEY `idx_sale_date` (`sale_date`),
+  KEY `idx_sale_transaction_date` (`sale_id`,`sale_date`),
+  CONSTRAINT `fk_sale_batch` FOREIGN KEY (`batch_id`) REFERENCES `inventory_batch` (`batch_id`) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT `chk_sale_channel` CHECK ((`channel` in (_utf8mb4'IN_STORE',_utf8mb4'ONLINE'))),
+  CONSTRAINT `chk_sale_discount` CHECK ((`discount` between 0 and 100)),
+  CONSTRAINT `chk_sale_qty` CHECK ((`qty` > 0)),
+  CONSTRAINT `chk_sale_unit_price` CHECK ((`unit_price` >= 0))
+) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
