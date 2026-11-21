@@ -23,7 +23,6 @@ env/
 Thumbs.db
 
 # Database backups
-*.sql
 *.sql.gz
 *.bak
 
