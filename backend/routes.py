@@ -12,7 +12,7 @@ from flask import Blueprint, current_app, jsonify
 from sqlalchemy import text
 
 import extensions
-from auth import MANAGER, STAFF, public, roles
+from auth import MANAGER, STAFF, auth_database_name, demo_login_enabled, public, roles
 from db_utils import (
     ApiError,
     body_date,
@@ -57,6 +57,29 @@ def health():
         status["mongodb"] = "error"
 
     healthy = all(value == "ok" for value in status.values())
+    status["profile"] = current_app.config.get("PROFILE", "operational")   # additive: which database set is in use
+    if status["profile"] == "demo":
+        # Phase 6: the demo profile also names the databases actually in use (names only, never
+        # credentials), so the E2E suite can refuse to run against anything but a test clone.
+        status["database"] = None
+        if status["mysql"] == "ok":
+            try:
+                status["database"] = db.session.execute(text("SELECT DATABASE()")).scalar()
+            except Exception:
+                db.session.rollback()
+        # The auth database the auth module actually uses (same helper as auth.auth_db()), reported
+        # only if the server confirms it exists and holds the auth collection; otherwise null.
+        # Read-only: list_database_names / list_collection_names (auth_db() would create indexes).
+        status["auth_database"] = None
+        if status["mongodb"] == "ok":
+            try:
+                name = auth_database_name()
+                if name in extensions.mongo_client.list_database_names() and \
+                        "users" in extensions.mongo_client[name].list_collection_names():
+                    status["auth_database"] = extensions.mongo_client[name].name
+            except Exception as error:
+                current_app.logger.warning("auth database check failed: %s", type(error).__name__)
+        status["demo_login"] = demo_login_enabled()       # one-click demo sign-in available (demo profile only)
     return jsonify({"data": status}), 200 if healthy else 503
 
 

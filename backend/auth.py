@@ -46,8 +46,13 @@ _indexes_ready = set()
 # Storage
 # ---------------------------------------------------------------
 
+def auth_database_name():
+    """The single source of the auth database name (used by auth_db() and by GET /api/health)."""
+    return current_app.config["MONGO_AUTH_DB_NAME"]
+
+
 def auth_db():
-    name = current_app.config["MONGO_AUTH_DB_NAME"]
+    name = auth_database_name()
     database = extensions.mongo_client[name]
     if name not in _indexes_ready:
         ensure_indexes(database)
@@ -162,6 +167,12 @@ def login(email, password):
     valid = check_password_hash(hashed, password or "")
     if not (user and password and valid and user.get("is_active", True)):
         raise ApiError(401, "Invalid email or password")
+    token, expires_at = _issue_session(database, user)
+    return token, expires_at, user
+
+
+def _issue_session(database, user):
+    """Create a server-side session (random bearer token, stored hashed, TTL, revocable)."""
     token = secrets.token_urlsafe(32)
     now = utcnow()
     expires_at = now + timedelta(minutes=current_app.config["AUTH_TOKEN_TTL_MINUTES"])
@@ -172,6 +183,41 @@ def login(email, password):
         "expires_at": expires_at,
         "revoked_at": None,
     })
+    return token, expires_at
+
+
+# ---------------------------------------------------------------
+# Demo auto-login (demo profile only)
+# ---------------------------------------------------------------
+
+# The fixed demo accounts created by demo/setup_demo_accounts.py (public identifiers, no passwords).
+DEMO_ACCOUNTS = {MANAGER: "manager@restocker.demo", STAFF: "staff@restocker.demo", NGO: "ngo@restocker.demo"}
+DEMO_DB_PREFIXES = ("restocker_demo", "restocker_test_demo")
+
+
+def demo_login_enabled():
+    """True only with the explicit RESTOCKER_DEMO_QUICK_LOGIN flag, in the demo profile, with demo/test-demo
+    databases. The demo profile is verified at startup to be connected to the configured demo MySQL
+    database (verify_profile_database), so a demo login can never reach the operational databases."""
+    cfg = current_app.config
+    return (bool(cfg.get("DEMO_QUICK_LOGIN")) and cfg.get("PROFILE") == "demo"
+            and str(cfg.get("EXPECTED_MYSQL_DATABASE") or "").startswith(DEMO_DB_PREFIXES)
+            and str(cfg.get("MONGO_AUTH_DB_NAME") or "").startswith(DEMO_DB_PREFIXES))
+
+
+def demo_login(role):
+    """Sign in as the fixed demo account of `role` without a password (demo profile only).
+    Uses the normal session mechanism; the stored account must exist, be active and carry that role."""
+    if not demo_login_enabled():
+        raise ApiError(404, "Not found")
+    if role not in DEMO_ACCOUNTS:
+        raise ApiError(400, f"role must be one of: {', '.join(DEMO_ACCOUNTS)}")
+    database = auth_db()
+    user = database.users.find_one({"email": DEMO_ACCOUNTS[role]})
+    if (not user or not user.get("is_active", True) or user.get("role") != role
+            or (role == NGO and not user.get("ngo_id"))):
+        raise ApiError(503, "The demo account for this role is not set up (run demo/setup_demo_accounts.py)")
+    token, expires_at = _issue_session(database, user)
     return token, expires_at, user
 
 

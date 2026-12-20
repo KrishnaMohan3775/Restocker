@@ -1,0 +1,129 @@
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "tailwindcss";
+
+/* Dark mode is driven by the .dark class on <html> (ThemeProvider + the pre-paint script). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ------------------------------------------------------------------ design tokens */
+:root {
+  /* brand (identical in both modes) */
+  --brand-lavender: #c4a7f5;
+  --brand-navy: #193b5a;
+  --brand-teal: #55bec5;
+  --brand-orange: #f4773d;
+  --brand-cyan: #bceef0;
+  --brand-offwhite: #f4f6f8;
+
+  /* light theme */
+  --background: #f4f6f8;
+  --surface: #ffffff;
+  --surface-muted: #eef2f6;
+  --foreground: #193b5a;
+  /* #5B6B80 (close to the brief's #64748B): 5.0:1 on #F4F6F8 and 5.4:1 on white -> WCAG AA on both. */
+  --muted-foreground: #5b6b80;
+  --border: #e2e8f0;
+  --sidebar: #193b5a;
+  --sidebar-foreground: #e6eef5;
+  --sidebar-muted: #9fb3c8;
+  --sidebar-active: rgba(85, 190, 197, 0.18);
+  --ring: #55bec5;
+  --chart-primary: #193b5a;
+
+  /* status */
+  --success: #15803d;
+  --success-soft: #dcfce7;
+  --warning: #b45309;
+  --warning-soft: #fef3c7;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+}
+
+.dark {
+  --background: #111827;
+  --surface: #1f2937;
+  --surface-muted: #273244;
+  --foreground: #f9fafb;
+  --muted-foreground: #aab6c5;
+  --border: #334155;
+  --sidebar: #0b1220;
+  --sidebar-foreground: #e5edf5;
+  --sidebar-muted: #8b9bb0;
+  --sidebar-active: rgba(85, 190, 197, 0.16);
+  --chart-primary: #bceef0;
+
+  --success: #4ade80;
+  --success-soft: rgba(74, 222, 128, 0.12);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.12);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+}
+
+@theme inline {
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --color-lavender: var(--brand-lavender);
+  --color-navy: var(--brand-navy);
+  --color-teal: var(--brand-teal);
+  --color-orange: var(--brand-orange);
+  --color-cyan: var(--brand-cyan);
+  --color-offwhite: var(--brand-offwhite);
+
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-ring: var(--ring);
+
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+
+  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.06), 0 4px 16px rgba(16, 24, 40, 0.06);
+  --shadow-float: 0 18px 48px -12px rgba(25, 59, 90, 0.35);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/* ------------------------------------------------------------------ motion (subtle; disabled on request) */
+@keyframes rs-rise {
+  from { opacity: 0; transform: translateY(18px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rs-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes rs-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+.rs-rise { animation: rs-rise 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.rs-page { animation: rs-fade 0.25s ease both; }
+.rs-float { animation: rs-float 6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .rs-rise, .rs-page, .rs-float { animation: none !important; }
+}

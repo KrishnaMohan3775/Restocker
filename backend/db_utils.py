@@ -57,6 +57,8 @@ def call_procedure(name, *args):
     conn = db.engine.raw_connection()
     try:
         cur = conn.cursor(pymysql.cursors.DictCursor)
+        # Phase 5.5: the acting user for the workflow_event triggers, on THIS connection only.
+        cur.execute(SET_ACTOR, current_actor())
         placeholders = ", ".join(["%s"] * len(args))
         cur.execute(f"CALL {name}({placeholders})", args)
         rows = list(cur.fetchall()) if cur.description else []
@@ -69,6 +71,34 @@ def call_procedure(name, *args):
     except Exception:
         conn.rollback()
         raise
+    finally:
+        _release(conn)
+
+
+# Session variables read by the workflow_event triggers (db/migrations/phase5_5_001_workflow_events.sql).
+SET_ACTOR = "SET @restocker_actor_user_id = %s, @restocker_actor_email = %s, @restocker_actor_role = %s"
+CLEAR_ACTOR = "SET @restocker_actor_user_id = NULL, @restocker_actor_email = NULL, @restocker_actor_role = NULL"
+ACTOR_ROLES = ("MANAGER", "STAFF", "NGO")
+
+
+def current_actor():
+    """(user_id, email, role) of the authenticated request user, or (None, None, None)
+    outside a request (recorded as SYSTEM by the triggers)."""
+    from flask import g, has_request_context
+    user = getattr(g, "user", None) if has_request_context() else None
+    if not user or user.get("role") not in ACTOR_ROLES:
+        return (None, None, None)
+    return (user.get("user_id"), user.get("email"), user["role"])
+
+
+def _release(conn):
+    """Clear the actor variables before the pooled connection is reused. A connection whose
+    variables cannot be cleared is discarded (invalidated) instead of returned to the pool, so
+    an actor can never leak into another request; the original error, if any, is preserved."""
+    try:
+        conn.cursor().execute(CLEAR_ACTOR)
+    except Exception:
+        conn.invalidate()
     finally:
         conn.close()
 

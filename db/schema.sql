@@ -178,6 +178,9 @@ CREATE TABLE IF NOT EXISTS ngo (
 --     -> CANCELLED (manager; reservation released)
 --     -> EXPIRED   (pickup_by passed; reservation released)
 -- offered_at is NULL until a manager approves the donation.
+-- Phase 8: REJECTED / EXPIRED (never accepted) -> a manager may open the
+--   next offer round (sp_escalate_donation_offer): a NEW row, 5% more off
+--   the original price (50..70%), linked by previous_donation_id.
 -- Phase 2A: cancelled_by / cancelled_at added and default status
 -- changed to PENDING_APPROVAL (existing databases:
 -- db/migrations/phase2a_001_donation_cancellation.sql).
@@ -190,6 +193,13 @@ CREATE TABLE IF NOT EXISTS donation (
     offered_at DATETIME NULL,
     pickup_by DATE NOT NULL,
     offer_unit_price DECIMAL(10,2) NULL,
+    -- Phase 8 offer rounds (existing databases:
+    -- db/migrations/phase8_001_donation_offer_rounds.sql, which also adds
+    -- the offer-terms triggers). Not in the live `restocker` database.
+    offer_original_price DECIMAL(10,2) NULL,
+    offer_discount_percent TINYINT NULL,
+    offer_round TINYINT NOT NULL DEFAULT 1,
+    previous_donation_id INT NULL,
     approved_by VARCHAR(100) NULL,
     approved_at DATETIME NULL,
     responded_at DATETIME NULL,
@@ -207,6 +217,24 @@ CREATE TABLE IF NOT EXISTS donation (
         CHECK (status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED',
                           'REJECTED', 'PICKED_UP', 'CANCELLED',
                           'EXPIRED')),
+    CONSTRAINT chk_donation_offer_discount
+        CHECK (offer_discount_percent IS NULL OR offer_discount_percent IN (50, 55, 60, 65, 70)),
+    CONSTRAINT chk_donation_offer_round
+        CHECK (offer_round BETWEEN 1 AND 5),
+    CONSTRAINT chk_donation_offer_terms
+        CHECK (offer_discount_percent IS NULL
+               OR (offer_original_price IS NOT NULL
+                   AND offer_original_price >= 0
+                   AND offer_unit_price = ROUND(offer_original_price * (100 - offer_discount_percent) / 100, 2)
+                   AND offer_round * 5 + 45 = offer_discount_percent)),
+    CONSTRAINT chk_donation_round_link
+        CHECK ((offer_round = 1) = (previous_donation_id IS NULL)),
+
+    CONSTRAINT fk_donation_previous
+        FOREIGN KEY (previous_donation_id)
+        REFERENCES donation(donation_id)
+        ON UPDATE RESTRICT
+        ON DELETE RESTRICT,
 
     CONSTRAINT fk_donation_batch
         FOREIGN KEY (batch_id)
@@ -220,6 +248,7 @@ CREATE TABLE IF NOT EXISTS donation (
         ON UPDATE CASCADE
         ON DELETE RESTRICT,
 
+    UNIQUE KEY uq_donation_previous (previous_donation_id),
     INDEX idx_donation_batch (batch_id),
     INDEX idx_donation_ngo (ngo_id),
     INDEX idx_donation_status (status)
@@ -258,4 +287,42 @@ CREATE TABLE IF NOT EXISTS sale (
     INDEX idx_sale_batch (batch_id),
     INDEX idx_sale_date (sale_date),
     INDEX idx_sale_transaction_date (sale_id, sale_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- -----------------------------------------------------
+-- batch_review_flag (Phase 5.3): staff flags a batch for manager review.
+-- Not in the live `restocker` database (see db/migrations/phase5_3_001_batch_review_flag.sql).
+-- -----------------------------------------------------
+CREATE TABLE IF NOT EXISTS batch_review_flag (
+    flag_id INT AUTO_INCREMENT PRIMARY KEY,
+    batch_id INT NOT NULL,
+    reason VARCHAR(30) NOT NULL,
+    note VARCHAR(255) NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'OPEN',
+    flagged_by VARCHAR(100) NOT NULL,
+    flagged_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    resolved_by VARCHAR(100) NULL,
+    resolved_at DATETIME NULL,
+    resolution_note VARCHAR(255) NULL,
+    open_batch_id INT GENERATED ALWAYS AS (IF(status = 'OPEN', batch_id, NULL)) STORED,
+
+    CONSTRAINT chk_flag_reason
+        CHECK (reason IN ('NEAR_EXPIRY', 'SLOW_MOVING', 'HIGH_RISK', 'OVERSTOCK', 'OTHER')),
+    CONSTRAINT chk_flag_status
+        CHECK (status IN ('OPEN', 'RESOLVED')),
+    CONSTRAINT chk_flag_resolution
+        CHECK ((status = 'OPEN' AND resolved_by IS NULL AND resolved_at IS NULL)
+            OR (status = 'RESOLVED' AND resolved_by IS NOT NULL AND resolved_at IS NOT NULL)),
+    CONSTRAINT chk_flag_other_note
+        CHECK (reason <> 'OTHER' OR (note IS NOT NULL AND CHAR_LENGTH(TRIM(note)) > 0)),
+
+    CONSTRAINT fk_flag_batch
+        FOREIGN KEY (batch_id)
+        REFERENCES inventory_batch(batch_id)
+        ON UPDATE RESTRICT
+        ON DELETE RESTRICT,
+
+    UNIQUE KEY uq_flag_open_batch (open_batch_id),
+    INDEX idx_flag_batch (batch_id),
+    INDEX idx_flag_status_date (status, flagged_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

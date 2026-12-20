@@ -130,3 +130,53 @@ SELECT
         SELECT COUNT(*)
         FROM v_waste w
     ) AS expired_batches;
+
+
+-- =====================================================
+-- VIEW: v_donation_batch_eligibility  (Phase 5.5)
+-- The donation-eligibility rules, one column per rule. This is the
+-- single definition used by sp_match_donations_for (and therefore
+-- sp_match_donations) and by GET /api/batches/<id>/donation-eligibility.
+-- eligible = 1 exactly when the batch meets every rule. Each rule is
+-- COALESCEd so a NULL never counts as a pass.
+-- The view reads base tables only; it is safe on any RESTOCKER schema.
+-- =====================================================
+
+CREATE OR REPLACE VIEW v_donation_batch_eligibility AS
+SELECT
+    e.*,
+    (e.risk_ok AND e.expiry_ok AND e.stock_ok AND e.weight_ok
+        AND e.status_ok AND e.no_open_donation) AS eligible
+FROM (
+    SELECT
+        b.batch_id,
+        b.product_id,
+        p.name AS product_name,
+        c.name AS category_name,
+        b.status,
+        b.expiry_date,
+        DATEDIFF(b.expiry_date, CURDATE()) AS days_to_expiry,
+        b.risk_score,
+        b.qty_remaining,
+        b.qty_reserved,
+        b.qty_remaining - b.qty_reserved AS qty_unreserved,
+        p.unit_weight_kg,
+        b.original_price,
+        COALESCE(b.risk_score >= 0.70, 0) AS risk_ok,
+        COALESCE(b.expiry_date IS NOT NULL
+                 AND DATEDIFF(b.expiry_date, CURDATE()) >= 2, 0) AS expiry_ok,
+        COALESCE(b.qty_remaining > b.qty_reserved, 0) AS stock_ok,
+        COALESCE(p.unit_weight_kg > 0, 0) AS weight_ok,
+        COALESCE(b.status IN ('ACTIVE', 'LOW_STOCK'), 0) AS status_ok,
+        NOT EXISTS (
+            SELECT 1
+            FROM donation d
+            WHERE d.batch_id = b.batch_id
+              AND d.status IN ('PENDING_APPROVAL', 'OFFERED', 'ACCEPTED')
+        ) AS no_open_donation
+    FROM inventory_batch b
+    JOIN product p
+        ON p.product_id = b.product_id
+    JOIN category c
+        ON c.category_id = p.category_id
+) e;

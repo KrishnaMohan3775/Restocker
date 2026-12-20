@@ -29,3 +29,19 @@ Thumbs.db
 # Node
 node_modules/
 dist/
+# Python test and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage/
+htmlcov/
+
+# Frontend tooling
+.npm/
+.eslintcache/
+
+# Runtime and local database files
+*.sqlite
+*.sqlite3
+*.db

@@ -4,7 +4,7 @@ There is no public registration. Managers are created only with
 backend/create_manager.py; managers create STAFF and NGO accounts here.
 """
 
-from flask import Blueprint, g, jsonify
+from flask import Blueprint, current_app, g, jsonify
 
 from auth import (
     MANAGER,
@@ -13,6 +13,7 @@ from auth import (
     STAFF,
     auth_db,
     create_user,
+    demo_login,
     find_user,
     login,
     ngo_exists,
@@ -25,6 +26,7 @@ from auth import (
     validate_password,
 )
 from db_utils import ApiError, body_int, json_body
+from rate_limit import check_demo_login, check_login, record_login_failure
 from werkzeug.security import check_password_hash, generate_password_hash
 
 auth_api = Blueprint("auth_api", __name__, url_prefix="/api")
@@ -33,9 +35,16 @@ auth_api = Blueprint("auth_api", __name__, url_prefix="/api")
 @auth_api.post("/auth/login")
 @public
 def auth_login():
-    """Body: email, password. Returns a bearer token."""
+    """Body: email, password. Returns a bearer token. Rate limited per client IP and per (IP, e-mail)."""
     body = json_body()
-    token, expires_at, user = login(body.get("email"), body.get("password"))
+    email = body.get("email") if isinstance(body.get("email"), str) else ""
+    check_login(email)                                  # 429 before any credential check
+    try:
+        token, expires_at, user = login(body.get("email"), body.get("password"))
+    except ApiError as error:
+        if error.status == 401:
+            record_login_failure(email)
+        raise
     return jsonify({"data": {
         "access_token": token,
         "token_type": "Bearer",
@@ -127,3 +136,28 @@ def update_account(user_id):
 
 
 assert set(ROLES) == {MANAGER, STAFF, NGO}
+
+
+# ---------------------------------------------------------------
+# Demo auto-login (registered ONLY in the demo profile; see app.py)
+# ---------------------------------------------------------------
+
+demo_auth_api = Blueprint("demo_auth_api", __name__, url_prefix="/api")
+
+
+@demo_auth_api.post("/auth/demo-login")
+@public
+def auth_demo_login():
+    """Body: role (MANAGER | STAFF | NGO). Signs in the fixed demo account of that role without a
+    password, through the normal session mechanism. Absent outside the demo profile (404)."""
+    check_demo_login()                                  # 429 when a client IP sends too many
+    body = json_body()
+    role = body.get("role")
+    token, expires_at, user = demo_login(role if isinstance(role, str) else None)
+    current_app.logger.info("Demo auto-login as %s", user["role"])
+    return jsonify({"data": {
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_at": expires_at,
+        "user": public_user(user),
+    }})

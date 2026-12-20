@@ -1,0 +1,42 @@
+# Render Blueprint for the RESTOCKER presentation-demo API (see DEPLOYMENT.md before using it).
+# Secrets are declared with `sync: false`: Render asks for their values in the dashboard; they are
+# never stored in this repository.
+services:
+  - type: web
+    name: restocker-api
+    runtime: python
+    rootDir: backend
+    # "free" works but sleeps after inactivity (first request ~1 min); "starter" stays warm for a live demo.
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    # Production WSGI server: one multi-threaded process (the login rate limiter is per process).
+    startCommand: waitress-serve --host=0.0.0.0 --port=$PORT --threads=8 --url-scheme=https wsgi:app
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.9
+      # Presentation demo: demo databases only, explicit quick-login flag.
+      - key: RESTOCKER_DEPLOYMENT
+        value: presentation-demo
+      - key: RESTOCKER_PROFILE
+        value: demo
+      - key: RESTOCKER_DEMO_QUICK_LOGIN
+        value: "true"
+      - key: DEMO_MYSQL_DATABASE
+        value: restocker_demo
+      - key: DEMO_MONGO_AUTH_DB_NAME
+        value: restocker_demo_auth
+      - key: TRUST_PROXY
+        value: "true"
+      # Secrets / per-environment values (enter in the Render dashboard).
+      - key: CORS_ORIGINS          # e.g. https://restocker-demo.vercel.app (comma-separated, https only)
+        sync: false
+      - key: MYSQL_URL             # mysql+pymysql://<app_user>:<password>@<host>:<port>/restocker_demo
+        sync: false
+      - key: MONGO_URI             # mongodb+srv://<user>:<password>@<cluster>/?retryWrites=true&w=majority
+        sync: false
+      - key: SECRET_KEY
+        generateValue: true
+      # Optional: path to the managed-MySQL CA certificate (add it as a Render Secret File).
+      - key: MYSQL_SSL_CA
+        sync: false
